@@ -1,6 +1,6 @@
 # Pedal Master Loop
 
-ReBuzz managed control machine, v1.0.0. Loops each section of the song a set
+ReBuzz managed control machine, v1.1.0. Loops each section of the song a set
 number of times, then plays straight on into the next section.
 
 It works by moving the song's own loop markers, so every machine in the
@@ -91,6 +91,10 @@ Repeat counts, labels and the layout are saved with the song.
 
 - **Stopping** puts the loop markers back to the full range. Markers you move
   while stopped are left alone until you press play.
+- **Loading a song** puts the markers back to the full range when Enable is on
+  (a song saved while playing holds one section's markers). With Enable off the
+  machine leaves the loop saved in the song alone (fixed in v1.1.0; v1.0.0 reset
+  it to the full range even when disabled).
 - **Starting mid-section** counts the rest of that section as pass 1.
 - **Sections play in timeline order.** Skipping forward to an arbitrary section
   is not in this version.
@@ -116,7 +120,7 @@ Repeat counts, labels and the layout are saved with the song.
 
 - The logic passes the simulation: counts, Hold, Next, One more, To start, both
   At End modes, stop and resume, Play from stopped and while playing, disable
-  while playing, 400 fuzz runs with random presses and UI delay, 200 runs with
+  while playing, song load with Enable on and off, 400 fuzz runs with random presses and UI delay, 200 runs with
   long UI stalls.
 - The simulation runs a Python port of `LoopEngine.cs`, not the C# itself.
 - The C# has been syntax-checked only. It has not been compiled or run in

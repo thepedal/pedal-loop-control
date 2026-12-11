@@ -49,6 +49,7 @@ namespace Pedal.MasterLoop
         volatile int _wantEnd = 16;
         volatile bool _steering;
         volatile bool _restorePending;
+        volatile bool _loadRestore;      // _restorePending came from song load (RequestRestore)
         volatile int _pos;
 
         bool _active;
@@ -117,15 +118,16 @@ namespace Pedal.MasterLoop
         public bool RestorePending
         {
             get => _restorePending;
-            set => _restorePending = value;
+            set { _restorePending = value; if (!value) _loadRestore = false; }
         }
 
-        /// <summary>Ask the machine to put the full range back (used after song load).</summary>
+        /// <summary>Ask the machine to put the full range back (used after song load). Dropped if the machine is disabled.</summary>
         public void RequestRestore()
         {
             _wantStart = _songStart;
             _wantEnd = SongEnd;
             _restorePending = true;
+            _loadRestore = true;
         }
 
         public int SectionStart(int section) { return _songStart + section * _sectionLen; }
@@ -137,7 +139,7 @@ namespace Pedal.MasterLoop
             {
                 _wantStart = _songStart;
                 _wantEnd = SongEnd;
-                if (restore) _restorePending = true;
+                if (restore) { _restorePending = true; _loadRestore = false; }
             }
             _active = false;
             _steering = false;
@@ -173,6 +175,16 @@ namespace Pedal.MasterLoop
 
             if (!Enabled || !playing)
             {
+                // A disabled machine does not own the song loop: drop the restore queued
+                // at song load, so the loop saved in the song stays. Enable arrives as a
+                // queued parameter value at the first tick after load, and the restore is
+                // applied on the UI thread only after the load has finished, so it is seen
+                // here first. A restore queued by stop or disable after steering is kept.
+                if (!Enabled && _loadRestore)
+                {
+                    _loadRestore = false;
+                    _restorePending = false;
+                }
                 GoIdle(true);
                 return;
             }
@@ -269,6 +281,7 @@ namespace Pedal.MasterLoop
             _phase = (int)phase;
             _steering = true;
             _restorePending = false;
+            _loadRestore = false;
         }
     }
 }

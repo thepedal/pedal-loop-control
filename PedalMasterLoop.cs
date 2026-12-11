@@ -43,7 +43,7 @@ namespace Pedal.MasterLoop
     [MachineDecl(Name = "Pedal Master Loop", ShortName = "MLoop", Author = "thepedal")]
     public class MasterLoopMachine : IBuzzMachine
     {
-        internal const string Version = "1.0.0";
+        internal const string Version = "1.1.0";
 
         readonly IBuzzMachineHost _host;
         readonly LoopEngine _engine = new LoopEngine();
@@ -340,6 +340,8 @@ namespace Pedal.MasterLoop
                     _engine.SetLayout(value.SongStart, value.SectionLen, value.SectionCount);
                     _layoutKnown = true;
                     // A song saved mid-play holds one section's markers: put the range back.
+                    // Only if the machine is enabled: the engine drops it otherwise, so a
+                    // disabled machine leaves the loop saved in the song alone.
                     _engine.RequestRestore();
                     Interlocked.Increment(ref _layoutVersion);
                 }

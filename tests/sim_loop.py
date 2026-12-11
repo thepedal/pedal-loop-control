@@ -27,7 +27,15 @@ class LoopEngine:
         self.phase = IDLE
         self.want_start, self.want_end = 0, 16
         self.steering = self.restore_pending = False
+        self.load_restore = False      # restore_pending came from song load
         self.active, self.prev, self.pos = False, -1, 0
+
+    def clear_restore(self):           # RestorePending = false
+        self.restore_pending = self.load_restore = False
+
+    def request_restore(self):
+        self.want_start, self.want_end = self.song_start, self.song_end
+        self.restore_pending = self.load_restore = True
 
     @property
     def song_end(self):
@@ -41,7 +49,7 @@ class LoopEngine:
         if self.active or self.steering:
             self.want_start, self.want_end = self.song_start, self.song_end
             if restore:
-                self.restore_pending = True
+                self.restore_pending, self.load_restore = True, False
         self.active = self.steering = False
         self.cur, self.passn, self.extra = -1, 0, 0
         self.next_queued = self.to_start_queued = False
@@ -57,6 +65,8 @@ class LoopEngine:
     def step(self, pos, playing):
         self.pos = pos
         if not self.enabled or not playing:
+            if not self.enabled and self.load_restore:
+                self.load_restore = self.restore_pending = False
             self.go_idle(True)
             return
         s0, ln, count = self.song_start, self.section_len, self.section_count
@@ -122,7 +132,7 @@ class LoopEngine:
             elif (self.next_queued or self.at_end == 1) and cur != 0:
                 phase, ws = RETURNING, s0
         self.want_start, self.want_end, self.phase = ws, we, phase
-        self.steering, self.restore_pending = True, False
+        self.steering, self.restore_pending, self.load_restore = True, False, False
 
 
 class Song:
@@ -190,7 +200,7 @@ class Machine:
         if not e.steering and not e.restore_pending:
             return
         if s.loop_start == e.want_start and s.loop_end == e.want_end:
-            e.restore_pending = False
+            e.clear_restore()
             self.blocked_pos = -1
             return
         if s.pos == self.blocked_pos or self.pending is not None:
@@ -421,6 +431,51 @@ def main():
         run(song, m, LEN * 40, acts, check=False)
         assert song.forced_jumps == 0, "marker write forced the play position under a long stall"
     print("ok   long UI stalls: 200 runs, no forced position jump")
+
+    # 15. Song load (MachineState set): the machine has a 3-section map but the song
+    #     was saved, stopped, with its loop on section 0 only. Enable is still at its
+    #     default (on) for the first Work calls, then the saved value arrives.
+    for saved_enable, want in ((False, (0, LEN)), (True, (0, 3 * LEN))):
+        for first_enable_at in (0, 1, 3):
+            for lat in (0, 2, 10):
+                song, m = make([4, 4, 4], latency=lat)
+                song.loop_start, song.loop_end = 0, LEN
+                m.e.request_restore()
+                for i in range(30):
+                    if i == first_enable_at:
+                        m.e.enabled = saved_enable
+                    m.work()
+                got = (song.loop_start, song.loop_end)
+                if saved_enable or lat >= first_enable_at:
+                    assert got == want, (saved_enable, first_enable_at, lat, got)
+                assert not m.e.restore_pending and not m.e.load_restore
+    # The UI-thread call only runs after the load is over, so it always sees the
+    # saved Enable (lat >= first_enable_at above). Disabled: the saved loop stays.
+    song, m = make([4, 4, 4], latency=5)
+    song.loop_start, song.loop_end = 0, LEN
+    m.e.request_restore()
+    m.e.enabled = False
+    for _ in range(30):
+        m.work()
+    assert (song.loop_start, song.loop_end) == (0, LEN)
+    # Enabling later and playing still steers; stopping restores the full range.
+    m.e.enabled = True
+    song.playing = True
+    run(song, m, LEN + 3, check=False)
+    song.playing = False
+    for _ in range(30):
+        m.work()
+    assert (song.loop_start, song.loop_end) == (0, 3 * LEN), (song.loop_start, song.loop_end)
+    # Disable while playing still puts the full range back (test 10's restore).
+    song, m = make([4, 4, 4], latency=3)
+    m.e.request_restore()
+    run(song, m, LEN // 2, check=False)
+    assert (song.loop_start, song.loop_end) == (0, LEN)
+    m.e.enabled = False
+    for _ in range(30):
+        m.work()
+    assert (song.loop_start, song.loop_end) == (0, 3 * LEN), (song.loop_start, song.loop_end)
+    print("ok   song load: disabled keeps the saved loop, enabled restores the full range")
 
     print("\nall checks passed")
 
