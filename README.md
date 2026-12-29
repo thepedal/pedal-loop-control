@@ -1,6 +1,6 @@
 # Pedal Master Loop
 
-ReBuzz managed control machine, v1.1.0. Loops each section of the song a set
+ReBuzz managed control machine, v1.2.0. Loops each section of the song a set
 number of times, then plays straight on into the next section.
 
 It works by moving the song's own loop markers, so every machine in the
@@ -85,6 +85,29 @@ limit.
 Play and Stop are window buttons only. A Play parameter would fire when a song
 saved with it set is loaded.
 
+### Readouts
+
+Four more parameters say where the machine is. It writes them itself; they are
+for other machines to read, such as Pedal OSC Data. They are not saved with the
+song and do not show in the parameter window.
+
+| Parameter | Range | Value |
+|---|---|---|
+| Section | 0 to 512 | Section under the play position, from 1. Also while stopped or with Enable off. 0 outside the range |
+| Pass | 0 to 1024 | Pass of this section, from 1. 0 when not looping. Keeps counting past Passes while held |
+| Passes | 0 to 1024 | Passes this section will play, One more included. 0 = no limit |
+| Status | 0 to 4 | 0 idle, 1 looping, 2 last pass before the next section, 3 last pass before going back to the start, 4 held |
+
+Pedal OSC Data sends each as value / maximum, so the names, ranges and status
+numbers are a wire format: they will not change. Multiply by 512, 1024, 1024
+and 4 to get the numbers back.
+
+- Pass, Passes and Status are 0 whenever the machine is not looping: stopped,
+  Enable off, or outside the range.
+- Pass goes past Passes while held, and on the last section with *Hold last*.
+- Status 2 or 3 is set for the whole last pass, or from the moment Next or To
+  start is pressed. With a count of 1 it is set from the start of the section.
+
 Repeat counts, labels and the layout are saved with the song.
 
 ## Behaviour to know
@@ -95,6 +118,9 @@ Repeat counts, labels and the layout are saved with the song.
   (a song saved while playing holds one section's markers). With Enable off the
   machine leaves the loop saved in the song alone (fixed in v1.1.0; v1.0.0 reset
   it to the full range even when disabled).
+- **Songs saved with v1.1.0 or earlier** need ReBuzz build 1850 or later to
+  open with v1.2.0, because the readouts add parameters to the machine. Older
+  builds match saved parameters by position.
 - **Starting mid-section** counts the rest of that section as pass 1.
 - **Sections play in timeline order.** Skipping forward to an arbitrary section
   is not in this version.
@@ -113,18 +139,32 @@ Repeat counts, labels and the layout are saved with the song.
 - `LoopEngine.cs`: the section logic. No ReBuzz or WPF types.
 - `PedalMasterLoop.cs`: machine, parameters, song state, marker updates.
 - `MasterLoopGui.cs`: the window.
-- `tests/sim_loop.py`: simulation of the logic against a model of ReBuzz's
-  song position and loop setters (`python3 tests/sim_loop.py`).
+- `tests/sim_loop.py`: simulation of the logic and the readouts against a model
+  of ReBuzz's song position, loop setters and parameter values
+  (`python3 tests/sim_loop.py`).
 
 ## Test status
 
+- v1.0.0 was built and run in ReBuzz on 2026-11-15, and its checks passed:
+  seamless section changes, the live controls from the window and from MIDI,
+  stop and reload, Play and cueing, the window, sub-tick timing and the
+  multithreaded engine on and off.
 - The logic passes the simulation: counts, Hold, Next, One more, To start, both
   At End modes, stop and resume, Play from stopped and while playing, disable
-  while playing, song load with Enable on and off, 400 fuzz runs with random presses and UI delay, 200 runs with
-  long UI stalls.
-- The simulation runs a Python port of `LoopEngine.cs`, not the C# itself.
-- The C# has been syntax-checked only. It has not been compiled or run in
-  ReBuzz: no .NET SDK was available where it was written.
+  while playing, song load with Enable on and off, 400 fuzz runs with random
+  presses and UI delay, 200 runs with long UI stalls.
+- The v1.2.0 readouts pass the simulation too: every pass of a 4-pass section,
+  Next, Hold and release, One more, no limit, the last section in both At End
+  modes, stopped and cued, Enable off, a machine added while playing, outside
+  the range, a value written from outside, and the 1024 limit.
+- The simulation runs a Python port of `LoopEngine.cs` and of the readout code,
+  not the C# itself.
+- v1.2.0 was built and run in ReBuzz on 2026-12-29, and its checks passed: an
+  existing song opens with its counts, labels and Enable as saved, the
+  parameter window is unchanged, Pedal OSC Data lists and sends the four
+  readouts with the expected values through section changes, Hold, Next, One
+  more, To start and Stop, nothing sticks after a reload, and the audio load is
+  unchanged.
 
 ## Licence
 

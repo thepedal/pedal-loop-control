@@ -105,6 +105,17 @@ namespace Pedal.MasterLoop
         public int Current => _cur;              // 0-based section, -1 when idle
         public int Pass => _pass;                // 1-based
         public int Extra => _extra;              // One More presses this visit
+
+        /// <summary>Passes this visit will take, One More included. 0 = no limit, or idle.</summary>
+        public int PassesPlanned
+        {
+            get
+            {
+                int cur = _cur;
+                int rep = cur < 0 ? 0 : GetRepeats(cur);
+                return rep == 0 ? 0 : rep + _extra;
+            }
+        }
         public bool NextQueued => _nextQueued;
         public bool ToStartQueued => _toStartQueued;
         public LoopPhase Phase => (LoopPhase)_phase;

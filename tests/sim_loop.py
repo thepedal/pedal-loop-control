@@ -5,6 +5,11 @@ SongCore.cs (commit ced8a01): PlayPosition / LoopStart / LoopEnd setters and
 UpdatePlayPosition. Machine models MasterLoopMachine.Work and
 ApplyLoopOnUiThread, with the UI-thread call delayed by a number of Work calls.
 
+Param models ParameterCore.GetValue / SetValue as far as the readouts need
+(commit f817ba0): GetValue returns the last value set, and a stateless
+parameter starts at NoValue. Machine.publish_readouts is a port of
+MasterLoopMachine.PublishReadouts.
+
 Run:  python3 tests/sim_loop.py
 """
 import random
@@ -36,6 +41,11 @@ class LoopEngine:
     def request_restore(self):
         self.want_start, self.want_end = self.song_start, self.song_end
         self.restore_pending = self.load_restore = True
+
+    @property
+    def passes_planned(self):          # PassesPlanned
+        rep = 0 if self.cur < 0 else self.repeats[self.cur]
+        return 0 if rep == 0 else rep + self.extra
 
     @property
     def song_end(self):
@@ -182,16 +192,66 @@ class Song:
             self.pos = self._ls
 
 
+class Param:
+    """A stateless ReBuzz parameter: GetValue is the last value set, NoValue at first."""
+
+    def __init__(self, max_value):
+        self.max_value = max_value
+        self.value = 65535 if max_value > 254 else 255
+        self.writes = 0
+
+    def get_value(self):
+        return self.value
+
+    def set_value(self, v):
+        self.value = v
+        self.writes += 1
+
+
+MAX_PASS = 1024
+
+
 class Machine:
     def __init__(self, song, latency=0, rng=None):
         self.song, self.e = song, LoopEngine()
         self.latency, self.rng = latency, rng
         self.pending = None          # countdown until the UI-thread call runs
         self.blocked_pos = -1
+        self.layout_known = True     # False: a new machine that has not read the song loop yet
+        self.p_section, self.p_pass = Param(LoopEngine.MAX), Param(MAX_PASS)
+        self.p_passes, self.p_status = Param(MAX_PASS), Param(4)
+
+    @staticmethod
+    def put(p, value):
+        if p.get_value() != value:
+            p.set_value(value)
+
+    def publish_readouts(self, pos):
+        e = self.e
+        inside = e.song_start <= pos < e.song_end
+        self.put(self.p_section, (pos - e.song_start) // e.section_len + 1 if inside else 0)
+        self.put(self.p_passes, min(e.passes_planned, MAX_PASS))
+        self.put(self.p_pass, min(e.passn, MAX_PASS))
+        self.put(self.p_status, e.phase)
+
+    def readouts(self):
+        """(Section, Pass, Passes, Status) as another machine would read them."""
+        return (self.p_section.value, self.p_pass.value, self.p_passes.value, self.p_status.value)
+
+    def readout_writes(self):
+        return self.p_section.writes + self.p_pass.writes + self.p_passes.writes + self.p_status.writes
 
     def work(self):
         s, e = self.song, self.e
+        if not self.layout_known:
+            if s.playing:
+                self.publish_readouts(-1)
+                return
+            span = max(e.section_len, s.loop_end - s.loop_start)
+            e.set_layout(s.loop_start, e.section_len, (span + e.section_len - 1) // e.section_len)
+            self.layout_known = True
         e.step(s.pos, s.playing)
+        self.publish_readouts(s.pos)
         if self.pending is not None:
             self.pending -= 1
             if self.pending < 0:
@@ -477,7 +537,155 @@ def main():
     assert (song.loop_start, song.loop_end) == (0, 3 * LEN), (song.loop_start, song.loop_end)
     print("ok   song load: disabled keeps the saved loop, enabled restores the full range")
 
+    readout_checks()
+
     print("\nall checks passed")
+
+
+def readout_checks():
+    """16. Readouts (v1.2.0): Section, Pass, Passes, Status, with 256-tick sections.
+    The expected values are the table in the v1.2.0 handoff."""
+    L = 256
+
+    def make256(counts, at_end=0):
+        song = Song(0, len(counts) * L)
+        m = Machine(song, latency=2)
+        m.e.set_layout(0, L, len(counts))
+        for i, c in enumerate(counts):
+            m.e.repeats[i] = c
+        m.e.at_end = at_end
+        return song, m
+
+    def play_to(song, m, tick, state):
+        """Play up to song-time `tick` (ticks since play started), then one more Work."""
+        song.playing = True
+        while state[0] < tick:
+            for _ in range(WORKS_PER_TICK):
+                m.work()
+            song.tick()
+            state[0] += 1
+        m.work()
+        return m.readouts()
+
+    def check(name, got, want):
+        if got != want:
+            print(f"FAIL readouts: {name}\n  got  {got}\n  want {want}")
+            sys.exit(1)
+
+    # A new parameter holds NoValue until the first Work.
+    song, m = make256([4, 4, 4])
+    assert m.readouts() == (65535, 65535, 65535, 255)
+    m.work()
+    check("stopped at tick 0", m.readouts(), (1, 0, 0, 0))
+
+    # 4 passes: 1/4, 2/4, 3/4, then the last pass shows status 2, then section 2.
+    t = [0]
+    check("4 passes, tick 0", play_to(song, m, 0, t), (1, 1, 4, 1))
+    check("tick 256", play_to(song, m, 256, t), (1, 2, 4, 1))
+    check("tick 512", play_to(song, m, 512, t), (1, 3, 4, 1))
+    check("tick 768, last pass", play_to(song, m, 768, t), (1, 4, 4, 2))
+    check("tick 1024", play_to(song, m, 1024, t), (2, 1, 4, 1))
+    # Written only on change: 4 first values, then a handful per pass, against
+    # more than 3000 Work calls.
+    assert m.readout_writes() <= 4 + 3 * 5, m.readout_writes()
+    assert song.forced_jumps == 0
+
+    # Next pressed in pass 2: status 2 at once, then section 2.
+    song, m = make256([4, 4, 4]); t = [0]
+    play_to(song, m, 300, t)
+    m.e.req_next = 1
+    check("Next in pass 2", play_to(song, m, 300, t), (1, 2, 4, 2))
+    check("after Next", play_to(song, m, 512, t), (2, 1, 4, 1))
+
+    # 2 passes, Hold in pass 2: Pass runs past Passes. Released in pass 4: status 2 at once.
+    song, m = make256([2, 2, 2]); t = [0]
+    play_to(song, m, 300, t)
+    m.e.hold = True
+    check("Hold in pass 2", play_to(song, m, 300, t), (1, 2, 2, 4))
+    check("held, pass 3", play_to(song, m, 512, t), (1, 3, 2, 4))
+    play_to(song, m, 800, t)
+    m.e.hold = False
+    check("Hold released in pass 4", play_to(song, m, 800, t), (1, 4, 2, 2))
+    check("after release", play_to(song, m, 1024, t), (2, 1, 2, 1))
+
+    # One More in pass 4 of 4: Passes becomes 5 and the last-pass status clears.
+    song, m = make256([4, 4, 4]); t = [0]
+    check("pass 4 of 4", play_to(song, m, 800, t), (1, 4, 4, 2))
+    m.e.req_one_more = 1
+    check("One More in pass 4 of 4", play_to(song, m, 800, t), (1, 4, 5, 1))
+    check("pass 5 of 5", play_to(song, m, 1024, t), (1, 5, 5, 2))
+
+    # No limit: Passes is 0.
+    song, m = make256([0, 4, 4]); t = [0]
+    check("no limit", play_to(song, m, 600, t), (1, 3, 0, 1))
+
+    # Last section, At End = Hold last, count 1: Pass runs past Passes, status stays 1.
+    song, m = make256([1, 1, 1]); t = [0]
+    check("last section, pass 1", play_to(song, m, 512, t), (3, 1, 1, 1))
+    check("last section, pass 2", play_to(song, m, 768, t), (3, 2, 1, 1))
+    # ...and with Back to start the last pass shows status 3.
+    song, m = make256([1, 1, 1], at_end=1); t = [0]
+    check("last section, back to start", play_to(song, m, 512, t), (3, 1, 1, 3))
+    check("back at section 1", play_to(song, m, 768, t), (1, 1, 1, 2))
+
+    # Stopped and cued on section 3: Section follows the position, the rest is 0.
+    song, m = make256([4, 4, 4])
+    song.pos = 600
+    m.work()
+    check("cued on section 3, stopped", m.readouts(), (3, 0, 0, 0))
+
+    # Enable off while playing in section 2: Section still follows.
+    song, m = make256([1, 4, 4]); t = [0]
+    check("section 2", play_to(song, m, 300, t), (2, 1, 4, 1))
+    m.e.enabled = False
+    check("Enable off, playing in section 2", play_to(song, m, 300, t), (2, 0, 0, 0))
+    check("Enable off, section 3", play_to(song, m, 520, t), (3, 0, 0, 0))
+
+    # Stop: Pass, Passes and Status go back to 0 (the publish comes before the
+    # early return for not steering).
+    song, m = make256([4, 4, 4]); t = [0]
+    play_to(song, m, 300, t)
+    song.playing = False
+    m.work()
+    check("stopped mid-section", m.readouts(), (2 if song.pos >= L else 1, 0, 0, 0))
+
+    # Machine added while playing: all 0 until it has read the song loop.
+    song = Song(0, 3 * L)
+    m = Machine(song, latency=2)
+    m.layout_known = False
+    song.playing = True
+    song.pos = 300
+    m.work()
+    check("machine added while playing", m.readouts(), (0, 0, 0, 0))
+    song.playing = False
+    m.work()
+    check("then stopped: range read from the song loop", m.readouts(), (2, 0, 0, 0))
+    assert (m.e.song_start, m.e.section_count) == (0, 3)
+
+    # Outside the range: Section 0.
+    song, m = make256([4, 4]); t = [0]
+    song.loop_end = 4 * L
+    song.pos = 3 * L
+    m.work()
+    check("outside the range", m.readouts(), (0, 0, 0, 0))
+
+    # A value written from outside is put right on the next Work.
+    song, m = make256([4, 4, 4]); t = [0]
+    play_to(song, m, 10, t)
+    m.p_pass.set_value(77)
+    m.p_status.set_value(3)
+    m.work()
+    check("value written from outside", m.readouts(), (1, 1, 4, 1))
+
+    # Clamp: Pass stops at 1024 while a section is held for a very long time.
+    song, m = make256([1]); t = [0]
+    m.e.hold = True
+    play_to(song, m, 4, t)
+    m.e.passn = 5000
+    m.work()
+    check("Pass is limited to 1024", m.readouts(), (1, 1024, 1, 4))
+
+    print("ok   readouts: Section, Pass, Passes, Status match the v1.2.0 table")
 
 
 if __name__ == "__main__":

@@ -43,7 +43,7 @@ namespace Pedal.MasterLoop
     [MachineDecl(Name = "Pedal Master Loop", ShortName = "MLoop", Author = "thepedal")]
     public class MasterLoopMachine : IBuzzMachine
     {
-        internal const string Version = "1.1.0";
+        internal const string Version = "1.2.0";
 
         readonly IBuzzMachineHost _host;
         readonly LoopEngine _engine = new LoopEngine();
@@ -103,6 +103,32 @@ namespace Pedal.MasterLoop
             Description = "What happens when the last section has played its repeats.")]
         public int AtEnd { get => _engine.AtEnd; set => _engine.AtEnd = value; }
 
+        // ── Readouts (v1.2.0). The machine writes these itself, see PublishReadouts; ──
+        // ── whatever anyone else writes is put right on the next Work(). They are     ──
+        // ── stateless, so ReBuzz does not save them with the song or show them in the ──
+        // ── parameter window. Pedal OSC Data sends value / MaxValue, so the ranges    ──
+        // ── are part of the wire format: do not change them.                          ──
+
+        [ParameterDecl(Name = "Section", IsStateless = true, MinValue = 0, MaxValue = LoopEngine.MaxSections, DefValue = 0,
+            Description = "Readout: section under the play position, from 1. 0 = outside the range.")]
+        public int Section { get => _outSection; set { } }
+
+        [ParameterDecl(Name = "Pass", IsStateless = true, MinValue = 0, MaxValue = MaxPass, DefValue = 0,
+            Description = "Readout: pass of this section, from 1. 0 = not looping.")]
+        public int Pass { get => _outPass; set { } }
+
+        [ParameterDecl(Name = "Passes", IsStateless = true, MinValue = 0, MaxValue = MaxPass, DefValue = 0,
+            Description = "Readout: passes this section will play. 0 = no limit, or not looping.")]
+        public int Passes { get => _outPasses; set { } }
+
+        [ParameterDecl(Name = "Status", IsStateless = true, MinValue = 0, MaxValue = 4, DefValue = 0,
+            Description = "Readout: 0 idle, 1 looping, 2 last pass before the next section, 3 last pass before going back to the start, 4 held.")]
+        public int Status { get => _outStatus; set { } }
+
+        const int MaxPass = 1024;
+        volatile int _outSection, _outPass, _outPasses, _outStatus;
+        IParameter _pSection, _pPass, _pPasses, _pStatus;      // audio thread only, after the first lookup
+
         public string DescribeValue(IParameter parameter, int value)
         {
             if (parameter == null) return null;
@@ -137,11 +163,12 @@ namespace Pedal.MasterLoop
             if (!_layoutKnown)
             {
                 // New machine: take the range from the song's loop, once, while stopped.
-                if (playing) return;
+                if (playing) { PublishReadouts(-1); return; }
                 AdoptRange(song.LoopStart, song.LoopEnd);
             }
 
             _engine.Step(pos, playing);
+            PublishReadouts(pos);
 
             if (!_engine.Steering && !_engine.RestorePending) return;
 
@@ -159,6 +186,49 @@ namespace Pedal.MasterLoop
             var disp = Application.Current?.Dispatcher;
             if (disp == null) { Volatile.Write(ref _applyPending, 0); return; }
             disp.BeginInvoke((Action)ApplyLoopOnUiThread);
+        }
+
+        /// <summary>Copy the engine's state into the readout parameters. A value is written only when
+        /// it differs from what the parameter holds now, which is a few times per section.</summary>
+        void PublishReadouts(int pos)
+        {
+            try
+            {
+                if (_pStatus == null && !FindReadouts()) return;
+
+                int start = _engine.SongStart;
+                _outSection = pos >= start && pos < _engine.SongEnd ? (pos - start) / _engine.SectionLen + 1 : 0;
+                _outPass = Math.Min(_engine.Pass, MaxPass);
+                _outPasses = Math.Min(_engine.PassesPlanned, MaxPass);
+                _outStatus = (int)_engine.Phase;
+
+                Put(_pSection, _outSection);
+                Put(_pPasses, _outPasses);
+                Put(_pPass, _outPass);
+                Put(_pStatus, _outStatus);
+            }
+            catch { }
+        }
+
+        static void Put(IParameter p, int value)
+        {
+            if (p.GetValue(0) == value) return;
+            p.SetValue(1 << 16, value);                         // 1 << 16: do not record it
+            if (p.GetValue(0) != value) p.SetValue(0, value);   // older builds: no flag
+        }
+
+        bool FindReadouts()
+        {
+            var m = _host.Machine;
+            if (m == null || m.ParameterGroups.Count < 2) return false;
+            var ps = m.ParameterGroups[1].Parameters;           // allocates, so only until found
+            _pSection = ps.FirstOrDefault(x => x.Name == "Section");
+            _pPass = ps.FirstOrDefault(x => x.Name == "Pass");
+            _pPasses = ps.FirstOrDefault(x => x.Name == "Passes");
+            var status = ps.FirstOrDefault(x => x.Name == "Status");
+            if (_pSection == null || _pPass == null || _pPasses == null) return false;
+            _pStatus = status;
+            return status != null;
         }
 
         // ── UI thread ─────────────────────────────────────────────────────────
